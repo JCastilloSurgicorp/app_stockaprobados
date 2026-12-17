@@ -2,7 +2,6 @@ import { Component, signal, computed, inject, OnInit, OnDestroy } from '@angular
 import { ActivatedRoute, Router } from '@angular/router';
 import { CommonModule, DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import * as XLSX from 'xlsx';
 import { forkJoin, of, firstValueFrom } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import { ConfigService } from '../../services/config.service';
@@ -1079,198 +1078,30 @@ export class InventoryComponent implements OnInit, OnDestroy {
 
   /**
    * Descarga todos los registros de la búsqueda actual en un archivo Excel.
-   * Optimizado: Carga páginas en paralelo y muestra progreso.
+   * El backend arma el archivo en streaming: Equipos VAC, o el stock aprobado agrupado por código con tránsito.
    */
   async descargarExcel() {
     if (this.loadingExport()) return;
 
     this.loadingExport.set(true);
     this.exportProgress.set(0);
-    console.log('Iniciando exportación a Excel...');
+    const alProgresar = (porcentaje: number) => this.exportProgress.set(porcentaje);
 
     try {
-      // Si estamos en modo de códigos fijos (Equipos VAC), exportar la data local acumulada
       if (this.modoCodigosFijos()) {
-        let dataEquipos = this.equiposVACData();
-        const tablaOculta = !this.mostrarTablaActualVAC() || !this.puedeVerTablaActualVAC();
-
-        if (tablaOculta) {
-          // Filtrar solo equipos internados (deposito termina en -VS o -C y cantidad > 0)
-          dataEquipos = dataEquipos.filter((reg: any) => {
-            const dep = (reg.deposito || '').trim();
-            const cant = Math.round(reg.cantidad || 0);
-            return cant > 0 && (dep.endsWith('-VS') || dep.endsWith('-C'));
-          });
-        } else {
-          // Filtrar excluyendo depósitos de baja, CSA o VAF
-          dataEquipos = dataEquipos.filter((reg: any) => {
-            const dep = (reg.deposito || '').trim();
-            return !dep.endsWith('-BAJ') && !dep.endsWith('-CSA') && !dep.endsWith('-VAF');
-          });
-        }
-
-        const datosExportar = dataEquipos.map((reg: any) => {
-          const codigoDoc = (reg.codigo || '').trim();
-          let documentoFormateado = '—';
-          if (codigoDoc) {
-            let codigoModificado = codigoDoc;
-            if (codigoDoc.startsWith('SGRG')) {
-              codigoModificado = codigoDoc.replace('SGRG', 'T00');
-            } else if (codigoDoc.startsWith('RRRG')) {
-              codigoModificado = codigoDoc.replace('RRRG', 'T00');
-            }
-            documentoFormateado = `${codigoModificado}-${reg.numero || ''}`;
-          }
-
-          return {
-            'CÓDIGO PRODUCTO': (reg.prod || '').trim(),
-            'N° SERIE': (reg.serie || '').trim() || (reg.activo || '').trim() || '—',
-            'REPRESENTANTE': (reg.representante || '').trim() || '—',
-            'CLIENTE': (reg.cliente || '').trim() || '—',
-            'PACIENTE': (reg.paciente || '').trim() || '—',
-            'DOCUMENTO': documentoFormateado,
-            'FECHA MOVIMIENTO': reg.fecha_mov || '—',
-            // 'DEPÓSITO': (reg.deposito || '').trim() || '—',
-            // 'SECTOR': (reg.sector || '').trim() || '—',
-            'DÍAS EMPLEADOS': this.calcularDiasEmpleados(reg.fecha_mov),
-            'DISPONIBILIDAD': this.obtenerDisponibilidad(reg.deposito, reg.sector)
-          };
-        });
-
-        // Ordenar alfabéticamente por representante en el frontend
-        datosExportar.sort((a: any, b: any) => a['REPRESENTANTE'].localeCompare(b['REPRESENTANTE']));
-
-        const worksheet = XLSX.utils.json_to_sheet(datosExportar);
-        const workbook = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(workbook, worksheet, 'Equipos VAC');
-
-        const fileName = `Equipos_VAC_${new Date().toISOString().split('T')[0]}.xlsx`;
-        XLSX.writeFile(workbook, fileName);
-        this.loadingExport.set(false);
+        // Sin acceso a la tabla actual solo se exportan los equipos internados
+        const soloInternados = !this.mostrarTablaActualVAC() || !this.puedeVerTablaActualVAC();
+        await this.apiService.descargarExcel('EquiposVAC/exportar_excel/', { solo_internados: soloInternados ? '1' : '' }, alProgresar);
         return;
       }
 
-      const fullQuery = this.getCombinedQuery();
-      const top = 1000;
-
-      // Primera llamada para obtener el conteo total y la primera página usando la query combinada
-      const firstResponse: any = await firstValueFrom(this.apiService.getStockAprobado(fullQuery, top));
-
-      if (!firstResponse) {
-        throw new Error('No se recibió respuesta del servidor');
-      }
-
-      const totalRecords = firstResponse.count || 0;
-      let allData = [...(firstResponse.results || [])];
-
-      if (totalRecords === 0) {
-        alert('No hay datos para exportar con los filtros actuales');
-        this.loadingExport.set(false);
-        return;
-      }
-
-      const totalPages = Math.ceil(totalRecords / top);
-      this.exportProgress.set(Math.round((1 / totalPages) * 100));
-
-      if (totalPages > 1) {
-        const promises: Promise<any>[] = [];
-        // Empezamos desde la página 2
-        for (let i = 2; i <= totalPages; i++) {
-          // Construimos la URL manualmente para asegurar el número de página y el top, manteniendo los filtros
-          const pageUrl = `StockAprobado/?page=${i}&top=${top}${fullQuery}`;
-
-          const p = firstValueFrom(this.apiService.getStockAprobado(pageUrl)).then((resp: any) => {
-            // Actualizar progreso conforme terminan las peticiones
-            const currentProgress = this.exportProgress();
-            this.exportProgress.set(Math.min(99, currentProgress + Math.round((1 / totalPages) * 100)));
-            return resp.results || [];
-          });
-          promises.push(p);
-        }
-
-        const additionalResults = await Promise.all(promises);
-        additionalResults.forEach(results => {
-          allData = [...allData, ...results];
-        });
-      }
-
-      // Obtener mercancía en tránsito para la exportación a Excel
-      let mapaTransitoExcel = new Map<string, number>();
-      try {
-        const transitoResp: any = await firstValueFrom(this.apiService.getSITransito(1000));
-        const transitoResults = transitoResp?.results || (Array.isArray(transitoResp) ? transitoResp : []);
-        transitoResults.forEach((reg: any) => {
-          let fullCode = reg.prod || reg.codigo || reg.prod_id?.codigo || '';
-          let cleanCode = fullCode.includes(':') ? fullCode.split(':')[1].trim() : fullCode.trim();
-          if (cleanCode) {
-            const cant = Math.round(Number(reg.cant_pend || 0));
-            mapaTransitoExcel.set(cleanCode, (mapaTransitoExcel.get(cleanCode) || 0) + cant);
-          }
-        });
-      } catch (e) {
-        console.warn('No se pudieron obtener datos de tránsito para Excel:', e);
-      }
-
-      this.exportProgress.set(100);
-
-      // Formatear los datos para el Excel (Usando los datos agregados si están cargados)
-      // Nota: Si es exportación total, deberíamos agregar después de cargar todo
-      const dataToExport = allData.map(item => {
-        let fullCode = item.prod_id?.codigo || '';
-        let cleanCode = fullCode.includes(':') ? fullCode.split(':')[1].trim() : fullCode.trim();
-        return {
-          'CATEGORÍA': item.prod_id?.cat_id?.nombre || '',
-          'CÓDIGO': cleanCode,
-          'DESCRIPCIÓN': item.prod_id?.descripcion || '',
-          'DISPONIBLE': item.disponible || 0,
-          'RESERVADO': item.reservado || 0,
-          'IMPORTACION': item.importacion || 0,
-          'ACONDICIONADO': item.acondicionado || 0,
-          'REESTERILIZADO': item.reesterilizado || 0,
-          'OBSERVADOS': item.observados || 0,
-          'CONSIGNACION': item.consignacion || 0,
-          'VENTA SUJETA': item.venta_sujeta || 0,
-          'TRANSITO': mapaTransitoExcel.get(cleanCode) || item.trans || 0,
-          'STOCK TOTAL': item.stock_total || item.stock || 0
-        };
-      });
-
-      // Si hay duplicados en el volcado total, agregarlos también
-      const finalExcelData: any[] = [];
-      const excelMap = new Map<string, any>();
-      dataToExport.forEach(item => {
-        const key = item['CÓDIGO'];
-        if (excelMap.has(key)) {
-          const ex = excelMap.get(key);
-          ex['DISPONIBLE'] += item['DISPONIBLE'];
-          ex['RESERVADO'] += item['RESERVADO'];
-          ex['IMPORTACION'] += item['IMPORTACION'];
-          ex['ACONDICIONADO'] += item['ACONDICIONADO'];
-          ex['REESTERILIZADO'] += item['REESTERILIZADO'];
-          ex['OBSERVADOS'] += item['OBSERVADOS'];
-          ex['CONSIGNACION'] += item['CONSIGNACION'];
-          ex['VENTA SUJETA'] += item['VENTA SUJETA'];
-          ex['TRANSITO'] += item['TRANSITO'];
-          ex['STOCK TOTAL'] += item['STOCK TOTAL'];
-        } else {
-          excelMap.set(key, { ...item });
-        }
-      });
-      const finalData = Array.from(excelMap.values());
-
-      // Crear el libro de Excel
-      const worksheet = XLSX.utils.json_to_sheet(finalData);
-      const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, worksheet, 'Stock Inventario');
-
-      // Generar el archivo y descargarlo
-      const fileName = `Stock_Inventario_${new Date().toISOString().split('T')[0]}.xlsx`;
-      XLSX.writeFile(workbook, fileName);
-
-      console.log('Exportación completada con', finalData.length, 'registros agregados.');
-    } catch (error) {
+      // Mismos filtros, búsqueda y orden que la tabla (la query combinada empieza con '&')
+      const filtros: Record<string, string> = {};
+      new URLSearchParams(this.getCombinedQuery().replace(/^&/, '')).forEach((valor, clave) => filtros[clave] = valor);
+      await this.apiService.descargarExcel('StockAprobado/exportar_excel/', filtros, alProgresar);
+    } catch (error: any) {
       console.error('Error exportando a Excel:', error);
-      alert('Error al generar el archivo Excel');
+      alert(error?.message || 'Error al generar el archivo Excel');
     } finally {
       this.loadingExport.set(false);
     }
