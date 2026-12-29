@@ -13,6 +13,7 @@ export const config = {
     '/EV_Seguimiento/:path*',
     '/EV_Comentario/:path*',
     '/GuiasRemision/:path*',
+    '/Fact_Detalle/:path*',
     '/Stock_ERP/:path*',
     '/SI_Transito/:path*',
   ],

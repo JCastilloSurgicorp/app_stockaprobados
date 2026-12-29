@@ -1697,51 +1697,6 @@
 /* ========================================================================= */
 /* --- BOTÓN DE GUÍA DE REMISIÓN EN TABLA DETALLE --- */
 /* ========================================================================= */
-.btn-guia-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 3px 8px;
-    background: rgba(59, 130, 246, 0.1);
-    color: #1d4ed8;
-    border: 1px solid rgba(59, 130, 246, 0.25);
-    border-radius: 6px;
-    font-size: 0.82rem;
-    font-weight: 600;
-    font-family: inherit;
-    cursor: pointer;
-    transition: all 0.2s ease;
-    text-decoration: none;
-}
-
-.btn-guia-badge i {
-    font-size: 0.8rem;
-    color: #3b82f6;
-}
-
-.btn-guia-badge:hover {
-    background: #3b82f6;
-    color: #ffffff;
-    border-color: #2563eb;
-    transform: translateY(-1px);
-    box-shadow: 0 2px 5px rgba(59, 130, 246, 0.3);
-}
-
-.btn-guia-badge:hover i {
-    color: #ffffff;
-}
-
-.inventory-container.dark-mode .btn-guia-badge {
-    background: rgba(59, 130, 246, 0.2);
-    color: #93c5fd;
-    border-color: rgba(59, 130, 246, 0.4);
-}
-
-.inventory-container.dark-mode .btn-guia-badge:hover {
-    background: #3b82f6;
-    color: #ffffff;
-}
-
 /* ========================================================================= */
 /* --- SEGUIMIENTO Y RETORNO DE EQUIPOS VAC (DISTRIBUCIÓN) --- */
 /* ========================================================================= */
@@ -1758,26 +1713,26 @@
     font-size: 0.8rem;
     font-weight: 600;
     cursor: pointer;
-    background: color-mix(in srgb, var(--primary-blue), transparent 90%);
-    color: var(--primary-blue);
-    border: 1px solid color-mix(in srgb, var(--primary-blue), transparent 75%);
+    background: color-mix(in srgb, var(--color-guia), transparent 90%);
+    color: var(--color-guia);
+    border: 1px solid color-mix(in srgb, var(--color-guia), transparent 75%);
     transition: all 0.2s ease;
     text-decoration: none;
     font-family: inherit;
 }
 
 .btn-guia-badge:hover {
-    background: var(--primary-blue);
+    background: var(--color-guia);
     color: #ffffff;
-    border-color: var(--primary-blue);
+    border-color: var(--color-guia);
     transform: translateY(-1px);
     box-shadow: 0 2px 5px rgba(0, 0, 0, 0.15);
 }
 
 .inventory-container.dark-mode .btn-guia-badge {
-    background: color-mix(in srgb, var(--primary-blue), transparent 82%);
-    color: color-mix(in srgb, var(--primary-blue), #ffffff 40%);
-    border-color: color-mix(in srgb, var(--primary-blue), transparent 65%);
+    background: color-mix(in srgb, var(--color-guia), transparent 82%);
+    color: color-mix(in srgb, var(--color-guia), #ffffff 40%);
+    border-color: color-mix(in srgb, var(--color-guia), transparent 65%);
 }
 
 .inventory-container.dark-mode .btn-guia-badge:hover {
@@ -2696,4 +2651,56 @@
     background: rgba(245, 158, 11, 0.18);
     color: #fcd34d;
     border-color: rgba(245, 158, 11, 0.35);
+}
+
+.aviso-busqueda {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 18px;
+    padding: 12px 18px;
+    border-radius: 10px;
+    background: #fef3c7;
+    color: #92400e;
+    border: 1px solid #fde68a;
+    font-size: 0.9rem;
+    font-weight: 600;
+}
+
+.inventory-container.dark-mode .aviso-busqueda {
+    background: rgba(245, 158, 11, 0.18);
+    color: #fcd34d;
+    border-color: rgba(245, 158, 11, 0.35);
+}
+
+/* Facturas y boletas: siempre anaranjado, sin importar el color primario */
+.btn-factura-badge {
+    --color-guia: #ea580c;
+}
+
+.modal-factura-dialog {
+    --primary-blue: #ea580c;
+}
+
+.aviso-busqueda.aviso-error {
+    background: #fee2e2;
+    color: #991b1b;
+    border-color: #fecaca;
+}
+
+.inventory-container.dark-mode .aviso-busqueda.aviso-error {
+    background: rgba(239, 68, 68, 0.18);
+    color: #fca5a5;
+    border-color: rgba(239, 68, 68, 0.35);
+}
+
+.btn-reintentar {
+    margin-left: auto;
+    padding: 5px 14px;
+    border-radius: 6px;
+    border: 1px solid currentColor;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
 }

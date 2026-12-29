@@ -51,8 +51,20 @@ export class InventoryComponent implements OnInit, OnDestroy {
 
   private suscripcionRefresco?: Subscription;
 
+  // Color de las guías: morado, o azul si el color primario ya es morado
+  colorGuia = computed(() => this.esMorado(this.themeService.currentPrimaryColor()) ? '#2563eb' : '#8b5cf6');
+
   // Estado de la búsqueda
   searchTerm = signal('');
+
+  // Mensaje cuando la búsqueda no encuentra nada
+  avisoBusqueda = signal('');
+  // Motivo por el que no se pudo cargar el stock
+  errorCarga = signal('');
+  // Término aplicado a la tabla de Equipos VAC (código o descripción)
+  private terminoTablaVAC = '';
+  // Serie buscada desde el buscador general; con valor, el detalle muestra los registros de esa serie
+  busquedaSerie = signal('');
 
   // Lista de items de stock
   stockItems = signal<any[]>([]);
@@ -286,6 +298,13 @@ export class InventoryComponent implements OnInit, OnDestroy {
   cargandoGuia = signal(false);
   errorGuia = signal<string | null>(null);
 
+  // --- Estados para Modal de Factura o Boleta ---
+  modalFacturaAbierto = signal(false);
+  facturaSeleccionada = signal<any>(null);
+  documentoFactura = signal('');
+  cargandoFactura = signal(false);
+  errorFactura = signal<string | null>(null);
+
 
   // Items a mostrar según el modo activo, con filtrado y ordenamiento en memoria
   itemsVisibles = computed(() => {
@@ -457,9 +476,12 @@ export class InventoryComponent implements OnInit, OnDestroy {
     // Escuchar cambios en los parámetros de consulta (para filtrado por categoría o familia)
     this.route.queryParams.subscribe(params => {
       // Cerrar la vista detalle si el usuario navega a otra sección
+      this.busquedaSerie.set('');
       if (this.vistaDetalle()) {
         this.regresarATabla();
       }
+      this.avisoBusqueda.set('');
+      this.terminoTablaVAC = '';
 
       // Resetear la visibilidad de la tabla actual de Equipos VAC al cambiar de filtros
       this.mostrarTablaActualVAC.set(false);
@@ -577,6 +599,7 @@ export class InventoryComponent implements OnInit, OnDestroy {
    * @param codigos Lista de códigos a consultar.
    */
   async cargarStockCodigosFijos(codigos: string[]): Promise<void> {
+    this.errorCarga.set('');
     this.loading.set(true);
     this.stockItems.set([]);
     this.paginaActual.set(1);
@@ -711,13 +734,13 @@ export class InventoryComponent implements OnInit, OnDestroy {
         }
       });
 
-      const todosLosResultados = Array.from(itemsAgrupadosMap.values());
+      const todosLosResultados = this.filtrarTablaVAC(Array.from(itemsAgrupadosMap.values()));
 
       // Reutilizar el procesador de resultados con la estructura esperada
       this.procesarResultados({ results: todosLosResultados, count: todosLosResultados.length, next: null, previous: null });
     } catch (err) {
       console.error('Error al cargar stock por códigos fijos (Equipos VAC):', err);
-      this.loading.set(false);
+      this.mostrarErrorCarga(err);
     }
   }
 
@@ -726,12 +749,19 @@ export class InventoryComponent implements OnInit, OnDestroy {
    * @param urlOrSearch URL opcional para paginación (next/prev) o término de búsqueda.
    */
   cargarStock(urlOrSearch?: string): void {
+    // Equipos VAC tiene su propia fuente de datos, no StockAprobado
+    if (this.modoCodigosFijos()) {
+      this.cargarStockCodigosFijos(this.configService.getCodigosFijos('VAC') || []);
+      return;
+    }
+
     if (this.ordenStockColumna() === 'trans' && !this.modoCodigosFijos()) {
       this.cargarStockOrdenadoPorTransito(urlOrSearch);
       return;
     }
 
     this.loading.set(true);
+    this.errorCarga.set('');
     this.stockItems.set([]);
 
     const query = urlOrSearch || this.getCombinedQuery();
@@ -745,8 +775,19 @@ export class InventoryComponent implements OnInit, OnDestroy {
       this.paginaActual.set(1);
     }
 
+    const termino = this.searchTerm().trim();
+
     this.apiService.getStockAprobado(query).subscribe({
-      next: (data) => this.procesarResultados(data),
+      next: (data) => {
+        // Descartar la respuesta si mientras tanto se pasó a Equipos VAC
+        if (this.modoCodigosFijos()) return;
+        const sinResultados = (data?.results || []).length === 0;
+        if (sinResultados && !urlOrSearch && termino.length >= 3) {
+          this.buscarSerieStockERP(termino, data);
+        } else {
+          this.procesarResultados(data);
+        }
+      },
       error: (err) => this.manejarError(err)
     });
   }
@@ -761,6 +802,7 @@ export class InventoryComponent implements OnInit, OnDestroy {
    */
   async cargarStockOrdenadoPorTransito(urlOrSearch?: string): Promise<void> {
     this.loading.set(true);
+    this.errorCarga.set('');
     this.cargandoTransito.set(true);
 
     const dir = this.ordenStockDireccion() || 'desc';
@@ -907,6 +949,7 @@ export class InventoryComponent implements OnInit, OnDestroy {
       this.totalCount.set(totalCountTrans);
     } catch (err) {
       console.error('Error al cargar stock ordenado por tránsito:', err);
+      this.mostrarErrorCarga(err);
     } finally {
       this.loading.set(false);
       this.cargandoTransito.set(false);
@@ -1052,10 +1095,35 @@ export class InventoryComponent implements OnInit, OnDestroy {
     }
   }
 
+  /**
+   * Vacía la tabla y muestra por qué falló la carga.
+   */
+  private mostrarErrorCarga(err: any): void {
+    this.stockItems.set([]);
+    this.nextUrl.set(null);
+    this.prevUrl.set(null);
+    this.totalCount.set(0);
+    this.errorCarga.set(`No se pudo cargar el stock. ${this.describirError(err)}`);
+    this.loading.set(false);
+  }
+
+  /**
+   * Explica en palabras por qué falló una petición.
+   */
+  private describirError(err: any): string {
+    const estado = err?.status;
+    if (estado === 0) return 'No hay conexión con el servidor. Revisa tu red e intenta nuevamente.';
+    if (estado === 401) return 'Tu sesión venció. Vuelve a iniciar sesión.';
+    if (estado === 403) return 'Tu usuario no tiene permiso para ver esta información.';
+    if ([408, 504, 524].includes(estado)) return `El servidor tardó demasiado en responder (error ${estado}). Intenta nuevamente.`;
+    if (estado >= 500) return `El servidor tuvo un problema (error ${estado}). Intenta nuevamente en unos minutos.`;
+    const detalle = typeof err?.error?.detail === 'string' ? ` ${err.error.detail}` : '';
+    return estado ? `El servidor respondió con el error ${estado}.${detalle}` : 'Ocurrió un error inesperado al leer la respuesta.';
+  }
+
   private manejarError(err: any): void {
     console.error('Error en cargarStock:', err);
-    this.loading.set(false);
-    this.generarDatosDemo();
+    this.mostrarErrorCarga(err);
   }
 
   /**
@@ -1111,8 +1179,164 @@ export class InventoryComponent implements OnInit, OnDestroy {
    * Realiza la búsqueda de productos.
    */
   buscar(): void {
-    console.log('Botón buscar clickeado. Término:', this.searchTerm());
+    const termino = this.searchTerm().trim();
+    this.searchTerm.set(termino);
+    this.avisoBusqueda.set('');
+    this.errorCarga.set('');
+
+    if (this.modoCodigosFijos()) {
+      this.buscarEnEquiposVAC(termino);
+      return;
+    }
+
+    // El orden por tránsito no admite búsqueda: se quita para que el término se aplique
+    if (termino && this.ordenStockColumna() === 'trans') {
+      this.ordenStockColumna.set(null);
+      this.ordenStockDireccion.set(null);
+    }
     this.cargarStock();
+  }
+
+  /**
+   * Busca en Equipos VAC: primero por número de serie (abre sus registros) y luego por código o descripción.
+   */
+  private async buscarEnEquiposVAC(termino: string): Promise<void> {
+    const codigos = this.configService.getCodigosFijos('VAC') || [];
+    this.terminoTablaVAC = '';
+    if (!termino) {
+      this.cargarStockCodigosFijos(codigos);
+      return;
+    }
+
+    this.loading.set(true);
+    try {
+      const respuesta = await firstValueFrom(this.apiService.getEquiposVAC(1000));
+      if (!this.modoCodigosFijos()) return;
+      const equipos = respuesta?.results || (Array.isArray(respuesta) ? respuesta : []);
+      this.equiposVACData.set(equipos);
+
+      const registros = this.filtrarEquiposPorSerie(equipos, termino);
+      if (registros.length > 0) {
+        this.abrirDetalleSerie(termino, registros);
+        this.itemsConsignacionRaw.set(registros);
+        this.itemsConsignacion.set(registros);
+        // El depósito y el tipo de almacenaje solo se ven en el kardex: necesarios si el equipo no está activo
+        this.mostrarKardexOriginal.set(registros.some((reg: any) => this.estaFueraDeStockVAC(reg)));
+        this.cargarSeguimientosVAC();
+        return;
+      }
+
+      this.terminoTablaVAC = termino;
+      await this.cargarStockCodigosFijos(codigos);
+      if (this.errorCarga()) return;
+      if (this.stockItems().length === 0) {
+        // Sin coincidencias: se deja la tabla completa y se avisa
+        this.terminoTablaVAC = '';
+        this.avisoBusqueda.set(`No se encontró «${termino}» en Equipos VAC.`);
+        await this.cargarStockCodigosFijos(codigos);
+      }
+    } catch (err) {
+      console.error('Error al buscar en Equipos VAC:', err);
+      this.avisoBusqueda.set(`No se pudo realizar la búsqueda. ${this.describirError(err)}`);
+    } finally {
+      this.loading.set(false);
+    }
+  }
+
+  /**
+   * Equipos cuya serie contiene el término. Sin acceso a la tabla actual solo se devuelven los internados.
+   */
+  private filtrarEquiposPorSerie(equipos: any[], termino: string): any[] {
+    const buscado = termino.toLowerCase();
+    return equipos
+      .filter((reg: any) => {
+        const dep = (reg.deposito || '').trim();
+        const internado = Math.round(reg.cantidad || 0) > 0 && (dep.endsWith('-VS') || dep.endsWith('-C'));
+        return this.puedeVerTablaActualVAC() || internado;
+      })
+      .map((reg: any) => this.mapearEquipoVAC(reg))
+      .filter((reg: any) => reg.numero_serie.toLowerCase().includes(buscado));
+  }
+
+  /**
+   * Filtra la tabla resumen de Equipos VAC por el código o la descripción buscados.
+   */
+  private filtrarTablaVAC(items: any[]): any[] {
+    const buscado = this.terminoTablaVAC.toLowerCase();
+    if (!buscado) return items;
+    return items.filter(item => `${item.prod_id.codigo} ${item.prod_id.descripcion}`.toLowerCase().includes(buscado));
+  }
+
+  /**
+   * Busca una serie en Stock_ERP cuando ningún producto coincide con el término, y abre sus registros.
+   * @param sinProductos Respuesta vacía de StockAprobado, para pintar la tabla si tampoco hay series.
+   */
+  private async buscarSerieStockERP(termino: string, sinProductos: any): Promise<void> {
+    const vigente = () => !this.modoCodigosFijos() && this.searchTerm().trim() === termino;
+    try {
+      const top = 1000;
+      const buscado = termino.toLowerCase();
+      const coincide = (reg: any) => (reg.numero_serie || '').toLowerCase().includes(buscado);
+
+      const primera: any = await firstValueFrom(this.apiService.getStockERPPorSerie(termino, top));
+      let registros: any[] = primera?.results || [];
+      // Si llegan otras series, el backend aún no filtra por serie: no recorrer toda la tabla
+      if (primera?.next && registros.every(coincide)) {
+        const paginas = Math.ceil((primera.count || 0) / top);
+        const resto = await Promise.all(Array.from({ length: paginas - 1 }, (_, i) =>
+          firstValueFrom(this.apiService.getStockERPPorSerie(termino, top, i + 2))));
+        resto.forEach((resp: any) => registros = registros.concat(resp?.results || []));
+      }
+      registros = registros.filter(coincide);
+      if (!vigente()) return;
+
+      if (registros.length === 0) {
+        this.procesarResultados(sinProductos);
+        this.avisoBusqueda.set(`No se encontró «${termino}» como código, descripción ni número de serie.`);
+        return;
+      }
+
+      this.tipoDetalle.set('TOTAL');
+      this.abrirDetalleSerie(termino, registros);
+      this.aplicarMovimientosERP(registros);
+      // Si todo quedó en cero, mostrarlo igual: es la serie que se buscó
+      this.mostrarCeros.set(this.itemsConsignacion().length === 0);
+      this.loading.set(false);
+    } catch (err) {
+      console.error('Error al buscar la serie en Stock_ERP:', err);
+      if (!vigente()) return;
+      this.procesarResultados(sinProductos);
+      this.avisoBusqueda.set(`No se pudo buscar por número de serie. ${this.describirError(err)}`);
+    }
+  }
+
+  /**
+   * Abre la vista detalle con el encabezado de la serie buscada y los filtros limpios.
+   */
+  private abrirDetalleSerie(termino: string, registros: any[]): void {
+    const productos = new Set(registros.map(reg => `${(reg.codigo_producto || '').trim()} - ${(reg.descripcion || '').trim()}`));
+    this.busquedaSerie.set(termino);
+    this.productoSeleccionado.set({
+      prod_id: {
+        codigo: `SERIE: ${termino.toUpperCase()}`,
+        descripcion: productos.size === 1 ? [...productos][0] : `${productos.size} productos con esta serie`
+      }
+    });
+    this.itemsConsignacionCeros.set([]);
+    this.mostrarKardexOriginal.set(false);
+    this.mostrarCeros.set(false);
+    this.ordenFechaAscendente.set(false);
+    this.filtroAlmacenaje.set('');
+    this.filtroSerie.set('');
+    this.filtroDeposito.set('');
+    this.filtroSeguimiento.set('');
+    this.filtroRepresentante.set('');
+    this.filtroDisponibilidad.set('');
+    this.filtroPaciente.set('');
+    this.mostrarCodigoProductoDetalle.set(true);
+    this.errorDetalle.set(null);
+    this.loadingDetalle.set(false);
+    this.vistaDetalle.set(true);
   }
 
   /**
@@ -1201,43 +1425,7 @@ export class InventoryComponent implements OnInit, OnDestroy {
 
       console.log(`Stock_ERP (${tipoDetalle}): ${todosLosResultados.length} registros totales cargados.`);
 
-      // Guardar el kardex original con cantidades como enteros
-      this.itemsConsignacionRaw.set(
-        todosLosResultados.map((reg: any) => ({ ...reg, cantidad: Math.round(reg.cantidad || 0) }))
-      );
-
-      // Agregar registros por numero_serie + deposito + tipo_almacenaje
-      const agregado = new Map<string, any>();
-
-      todosLosResultados.forEach((reg: any) => {
-        const serie = (reg.numero_serie || '').trim();
-        const deposito = (reg.nombre_deposito || '').trim();
-        const almacenaje = (reg.tipo_almacenaje || '').trim();
-        // La clave combina serie, depósito y tipo de almacenaje para agrupar correctamente
-        const clave = serie
-          ? `${serie}|${deposito}|${almacenaje}`
-          : `__sin_serie_${deposito}_${almacenaje}_${Math.random()}`;
-        const cantidadActual = Math.round(reg.cantidad || 0);
-
-        if (agregado.has(clave)) {
-          const existente = agregado.get(clave);
-          // Sumar cantidad
-          existente.cantidad += cantidadActual;
-          // Conservar los datos del registro con fecha más reciente
-          const fechaExistente = new Date(existente.fecha_movimiento || 0);
-          const fechaNueva = new Date(reg.fecha_movimiento || 0);
-          if (fechaNueva > fechaExistente) {
-            agregado.set(clave, { ...reg, cantidad: existente.cantidad });
-          }
-        } else {
-          agregado.set(clave, { ...reg, cantidad: cantidadActual });
-        }
-      });
-
-      // Separar registros con cantidad positiva de los que quedaron en cero o negativo
-      const todosAgregados = Array.from(agregado.values());
-      this.itemsConsignacion.set(todosAgregados.filter(reg => reg.cantidad > 0));
-      this.itemsConsignacionCeros.set(todosAgregados.filter(reg => reg.cantidad <= 0));
+      this.aplicarMovimientosERP(todosLosResultados);
 
       this.loadingDetalle.set(false);
 
@@ -1286,82 +1474,7 @@ export class InventoryComponent implements OnInit, OnDestroy {
       const equiposFiltrados = todosLosEquipos.filter((reg: any) => (reg.prod || '').trim() === codigo);
 
       // 3. Mapear cada equipo al formato consumido por la tabla de detalle
-      const todosLosResultados = equiposFiltrados.map((reg: any) => {
-        const cantidadActual = Math.round(reg.cantidad || 0);
-
-        // Formatear el documento y determinar la empresa
-        const codigoDoc = (reg.codigo || '').trim();
-        let documentoFormateado = '—';
-        let empresaNombre = '';
-
-        if (codigoDoc) {
-          let codigoModificado = codigoDoc;
-          if (codigoDoc.startsWith('SGRG')) {
-            codigoModificado = codigoDoc.replace('SGRG', 'T00');
-            empresaNombre = 'SURGICORP S.R.L.';
-          } else if (codigoDoc.startsWith('RRRG')) {
-            codigoModificado = codigoDoc.replace('RRRG', 'T00');
-            empresaNombre = 'RR MEDICAL S.R.L.';
-          } else {
-            // Reglas alternativas por código de empresa
-            if (reg.empresa === '01') empresaNombre = 'SURGICORP S.R.L.';
-            else if (reg.empresa === '04') empresaNombre = 'RR MEDICAL S.R.L.';
-          }
-
-          documentoFormateado = `${codigoModificado}-${reg.numero || ''}`;
-        }
-
-        // Lógica de cálculo de tipo_almacenaje específica para Equipos VAC
-        let tipoAlmacenaje = 'STOCK DISPONIBLE';
-        const dep = (reg.deposito || '').trim();
-        const sec = (reg.sector || '').trim();
-
-        if (this.esBajaVAC(dep, sec)) {
-          tipoAlmacenaje = 'BAJA';
-        } else if (dep.endsWith('-DEV')) {
-          tipoAlmacenaje = 'DEVOLUCION EN PROCESO';
-        } else if (dep.endsWith('-CSA')) {
-          tipoAlmacenaje = 'PRODUCTOS POR REGULARIZAR ATENCIONES';
-        } else if (dep.endsWith('-VAF')) {
-          tipoAlmacenaje = 'PRODUCTOS POR REGULARIZAR FACTURACION';
-        } else if (dep.endsWith('-APR')) {
-          if (sec.endsWith('-ING') || sec === 'AN-ING') {
-            tipoAlmacenaje = 'INGENIERIA';
-          } else if (sec.startsWith('PRI-')) {
-            tipoAlmacenaje = 'IMPORTACION EN PROCESO DE APROBACION';
-          } else {
-            tipoAlmacenaje = 'STOCK DISPONIBLE';
-          }
-        } else if (reg.cliente && reg.cliente.trim() !== '' && reg.cliente.trim() !== '----') {
-          tipoAlmacenaje = 'CONSIGNACION';
-        } else if (dep.endsWith('-VS') || dep.endsWith('-C')) {
-          tipoAlmacenaje = 'CONSIGNACION';
-        }
-
-        return {
-          url: reg.url || `${window.location.origin}/EquiposVAC/${encodeURIComponent((reg.serie || '').trim())}/`,
-          serie: (reg.serie || '').trim(),
-          prod: (reg.prod || '').trim(),
-          empresa: (reg.empresa || '').trim(),
-          descripcion: (reg.descripcion || '').trim(),
-          tipo_producto: (reg.tipo_producto || '').trim(),
-          numero_serie: (reg.serie || '').trim() || (reg.activo || '').trim() || '—', // Usamos el campo serie de EquiposVAC con fallback a activo
-          representante: (reg.representante || '').trim() || '—',
-          cliente: (reg.cliente || '').trim() || '—',
-          paciente: (reg.paciente || '').trim() || '—',
-          documento: documentoFormateado,
-          empresa_nombre: empresaNombre, // Nombre para el tooltip
-          fecha_movimiento: reg.fecha_mov || null,
-          nombre_deposito: dep || '—',
-          sector: sec || '—',
-          cantidad: cantidadActual,
-          tipo_almacenaje: tipoAlmacenaje,
-          codigo_producto: (reg.prod || '').trim(),
-          disponibilidad: this.obtenerDisponibilidad(dep, sec),
-          seguimiento: reg.seguimiento || null,
-          guia_info: reg.guia_info || null
-        };
-      });
+      const todosLosResultados = equiposFiltrados.map((reg: any) => this.mapearEquipoVAC(reg));
 
       console.log(`Equipos VAC Detalle: ${todosLosResultados.length} registros cargados.`);
       this.cargarSeguimientosVAC();
@@ -1432,81 +1545,7 @@ export class InventoryComponent implements OnInit, OnDestroy {
       });
 
       // 3. Mapear cada equipo al formato consumido por la tabla de detalle
-      const todosLosResultados = equiposFiltrados.map((reg: any) => {
-        const cantidadActual = Math.round(reg.cantidad || 0);
-
-        // Formatear el documento y determinar la empresa
-        const codigoDoc = (reg.codigo || '').trim();
-        let documentoFormateado = '—';
-        let empresaNombre = '';
-
-        if (codigoDoc) {
-          let codigoModificado = codigoDoc;
-          if (codigoDoc.startsWith('SGRG')) {
-            codigoModificado = codigoDoc.replace('SGRG', 'T00');
-            empresaNombre = 'SURGICORP S.R.L.';
-          } else if (codigoDoc.startsWith('RRRG')) {
-            codigoModificado = codigoDoc.replace('RRRG', 'T00');
-            empresaNombre = 'RR MEDICAL S.R.L.';
-          } else {
-            if (reg.empresa === '01') empresaNombre = 'SURGICORP S.R.L.';
-            else if (reg.empresa === '04') empresaNombre = 'RR MEDICAL S.R.L.';
-          }
-
-          documentoFormateado = `${codigoModificado}-${reg.numero || ''}`;
-        }
-
-        // Lógica de cálculo de tipo_almacenaje específica para Equipos VAC
-        let tipoAlmacenaje = 'STOCK DISPONIBLE';
-        const dep = (reg.deposito || '').trim();
-        const sec = (reg.sector || '').trim();
-
-        if (this.esBajaVAC(dep, sec)) {
-          tipoAlmacenaje = 'BAJA';
-        } else if (dep.endsWith('-DEV')) {
-          tipoAlmacenaje = 'DEVOLUCION EN PROCESO';
-        } else if (dep.endsWith('-CSA')) {
-          tipoAlmacenaje = 'PRODUCTOS POR REGULARIZAR ATENCIONES';
-        } else if (dep.endsWith('-VAF')) {
-          tipoAlmacenaje = 'PRODUCTOS POR REGULARIZAR FACTURACION';
-        } else if (dep.endsWith('-APR')) {
-          if (sec.endsWith('-ING') || sec === 'AN-ING') {
-            tipoAlmacenaje = 'INGENIERIA';
-          } else if (sec.startsWith('PRI-')) {
-            tipoAlmacenaje = 'IMPORTACION EN PROCESO DE APROBACION';
-          } else {
-            tipoAlmacenaje = 'STOCK DISPONIBLE';
-          }
-        } else if (reg.cliente && reg.cliente.trim() !== '' && reg.cliente.trim() !== '----') {
-          tipoAlmacenaje = 'CONSIGNACION';
-        } else if (dep.endsWith('-VS') || dep.endsWith('-C')) {
-          tipoAlmacenaje = 'CONSIGNACION';
-        }
-
-        return {
-          url: reg.url || `${window.location.origin}/EquiposVAC/${encodeURIComponent((reg.serie || '').trim())}/`,
-          serie: (reg.serie || '').trim(),
-          prod: (reg.prod || '').trim(),
-          empresa: (reg.empresa || '').trim(),
-          descripcion: (reg.descripcion || '').trim(),
-          tipo_producto: (reg.tipo_producto || '').trim(),
-          numero_serie: (reg.serie || '').trim() || (reg.activo || '').trim() || '—',
-          representante: (reg.representante || '').trim() || '—',
-          cliente: (reg.cliente || '').trim() || '—',
-          paciente: (reg.paciente || '').trim() || '—',
-          documento: documentoFormateado,
-          empresa_nombre: empresaNombre,
-          fecha_movimiento: reg.fecha_mov || null,
-          nombre_deposito: dep || '—',
-          sector: sec || '—',
-          cantidad: cantidadActual,
-          tipo_almacenaje: tipoAlmacenaje,
-          codigo_producto: (reg.prod || '').trim(),
-          disponibilidad: this.obtenerDisponibilidad(dep, sec),
-          seguimiento: reg.seguimiento || null,
-          guia_info: reg.guia_info || null
-        };
-      });
+      const todosLosResultados = equiposFiltrados.map((reg: any) => this.mapearEquipoVAC(reg));
 
       // Ordenar por representante en el frontend
       todosLosResultados.sort((a: any, b: any) => a.representante.localeCompare(b.representante));
@@ -1526,7 +1565,142 @@ export class InventoryComponent implements OnInit, OnDestroy {
     }
   }
 
+  /**
+   * Convierte un registro de la API EquiposVAC al formato que usa la tabla de detalle.
+   */
+  private mapearEquipoVAC(reg: any): any {
+    const cantidadActual = Math.round(reg.cantidad || 0);
+
+    // Formatear el documento y determinar la empresa
+    const codigoDoc = (reg.codigo || '').trim();
+    let documentoFormateado = '—';
+    let empresaNombre = '';
+
+    if (codigoDoc) {
+      let codigoModificado = codigoDoc;
+      if (codigoDoc.startsWith('SGRG')) {
+        codigoModificado = codigoDoc.replace('SGRG', 'T00');
+        empresaNombre = 'SURGICORP S.R.L.';
+      } else if (codigoDoc.startsWith('RRRG')) {
+        codigoModificado = codigoDoc.replace('RRRG', 'T00');
+        empresaNombre = 'RR MEDICAL S.R.L.';
+      } else {
+        // Reglas alternativas por código de empresa
+        if (reg.empresa === '01') empresaNombre = 'SURGICORP S.R.L.';
+        else if (reg.empresa === '04') empresaNombre = 'RR MEDICAL S.R.L.';
+      }
+
+      documentoFormateado = `${codigoModificado}-${reg.numero || ''}`;
+    }
+
+    // Lógica de cálculo de tipo_almacenaje específica para Equipos VAC
+    let tipoAlmacenaje = 'STOCK DISPONIBLE';
+    const dep = (reg.deposito || '').trim();
+    const sec = (reg.sector || '').trim();
+
+    if (this.esBajaVAC(dep, sec)) {
+      tipoAlmacenaje = 'BAJA';
+    } else if (dep.endsWith('-DEV')) {
+      tipoAlmacenaje = 'DEVOLUCION EN PROCESO';
+    } else if (dep.endsWith('-CSA')) {
+      tipoAlmacenaje = 'PRODUCTOS POR REGULARIZAR ATENCIONES';
+    } else if (dep.endsWith('-VAF')) {
+      tipoAlmacenaje = 'PRODUCTOS POR REGULARIZAR FACTURACION';
+    } else if (dep.endsWith('-APR')) {
+      if (sec.endsWith('-ING') || sec === 'AN-ING') {
+        tipoAlmacenaje = 'INGENIERIA';
+      } else if (sec.startsWith('PRI-')) {
+        tipoAlmacenaje = 'IMPORTACION EN PROCESO DE APROBACION';
+      } else {
+        tipoAlmacenaje = 'STOCK DISPONIBLE';
+      }
+    } else if (reg.cliente && reg.cliente.trim() !== '' && reg.cliente.trim() !== '----') {
+      tipoAlmacenaje = 'CONSIGNACION';
+    } else if (dep.endsWith('-VS') || dep.endsWith('-C')) {
+      tipoAlmacenaje = 'CONSIGNACION';
+    }
+
+    return {
+      url: reg.url || `${window.location.origin}/EquiposVAC/${encodeURIComponent((reg.serie || '').trim())}/`,
+      serie: (reg.serie || '').trim(),
+      prod: (reg.prod || '').trim(),
+      empresa: (reg.empresa || '').trim(),
+      descripcion: (reg.descripcion || '').trim(),
+      tipo_producto: (reg.tipo_producto || '').trim(),
+      numero_serie: (reg.serie || '').trim() || (reg.activo || '').trim() || '—', // Usamos el campo serie de EquiposVAC con fallback a activo
+      representante: (reg.representante || '').trim() || '—',
+      cliente: (reg.cliente || '').trim() || '—',
+      paciente: (reg.paciente || '').trim() || '—',
+      documento: documentoFormateado,
+      empresa_nombre: empresaNombre, // Nombre para el tooltip
+      fecha_movimiento: reg.fecha_mov || null,
+      nombre_deposito: dep || '—',
+      sector: sec || '—',
+      cantidad: cantidadActual,
+      tipo_almacenaje: tipoAlmacenaje,
+      codigo_producto: (reg.prod || '').trim(),
+      disponibilidad: this.obtenerDisponibilidad(dep, sec),
+      seguimiento: reg.seguimiento || null,
+      guia_info: reg.guia_info || null
+    };
+  }
+
+  /**
+   * Llena la vista detalle con movimientos de Stock_ERP: kardex original y resumen agrupado.
+   */
+  private aplicarMovimientosERP(todosLosResultados: any[]): void {
+    // Guardar el kardex original con cantidades como enteros
+    this.itemsConsignacionRaw.set(
+      todosLosResultados.map((reg: any) => ({ ...reg, cantidad: Math.round(reg.cantidad || 0) }))
+    );
+
+    // Agregar registros por codigo_producto + numero_serie + deposito + tipo_almacenaje
+    const agregado = new Map<string, any>();
+
+    todosLosResultados.forEach((reg: any) => {
+      const serie = (reg.numero_serie || '').trim();
+      const codigo = (reg.codigo_producto || '').trim();
+      const deposito = (reg.nombre_deposito || '').trim();
+      const almacenaje = (reg.tipo_almacenaje || '').trim();
+      // La clave combina producto, serie, depósito y tipo de almacenaje para agrupar correctamente
+      const clave = serie
+        ? `${codigo}|${serie}|${deposito}|${almacenaje}`
+        : `__sin_serie_${codigo}_${deposito}_${almacenaje}_${Math.random()}`;
+      const cantidadActual = Math.round(reg.cantidad || 0);
+
+      if (agregado.has(clave)) {
+        const existente = agregado.get(clave);
+        // Sumar cantidad
+        existente.cantidad += cantidadActual;
+        // Conservar los datos del registro con fecha más reciente
+        const fechaExistente = new Date(existente.fecha_movimiento || 0);
+        const fechaNueva = new Date(reg.fecha_movimiento || 0);
+        if (fechaNueva > fechaExistente) {
+          agregado.set(clave, { ...reg, cantidad: existente.cantidad });
+        }
+      } else {
+        agregado.set(clave, { ...reg, cantidad: cantidadActual });
+      }
+    });
+
+    // Separar registros con cantidad positiva de los que quedaron en cero o negativo
+    const todosAgregados = Array.from(agregado.values());
+    this.itemsConsignacion.set(todosAgregados.filter(reg => reg.cantidad > 0));
+    this.itemsConsignacionCeros.set(todosAgregados.filter(reg => reg.cantidad <= 0));
+  }
+
+  /**
+   * Botón "Regresar a la tabla": si el detalle venía de buscar una serie, también limpia la búsqueda.
+   */
+  volverDelDetalle(): void {
+    const veniaDeSerie = !!this.busquedaSerie();
+    if (veniaDeSerie) this.searchTerm.set('');
+    this.regresarATabla();
+    if (veniaDeSerie && !this.modoCodigosFijos()) this.cargarStock();
+  }
+
   regresarATabla(): void {
+    this.busquedaSerie.set('');
     this.tiempoRestanteActualizacion.set(60);
     this.vistaDetalle.set(false);
     this.tipoDetalle.set('CSG');
@@ -1852,14 +2026,12 @@ export class InventoryComponent implements OnInit, OnDestroy {
   // =========================================================================
 
   /**
-   * Determina si el texto de documento corresponde a una guía de remisión.
+   * Determina si el documento es una guía de remisión (T001-…, T003-…). Las facturas (F…) y otros no lo son.
    * @param documento Código o número de documento.
    */
   esFormatoGuia(documento: string | null | undefined): boolean {
     if (!documento) return false;
-    const doc = documento.trim().toUpperCase();
-    if (doc === '—' || doc === '----' || !doc) return false;
-    return /^T\d{1,4}-\d+$/i.test(doc) || /^[A-Z0-9]+-\d+$/i.test(doc) || doc.includes('-');
+    return /^T\d{3,4}-\d+$/i.test(documento.trim());
   }
 
   /**
@@ -1893,10 +2065,13 @@ export class InventoryComponent implements OnInit, OnDestroy {
 
     this.cargandoGuia.set(true);
     try {
-      // 2. Si es Equipos VAC y tiene serie, consultar detalle completo
-      if (serie && serie !== '—') {
-        const resVAC = await firstValueFrom(this.apiService.getEquipoVACDetalleCompleto(serie));
-        if (resVAC && resVAC.guia_info) {
+      // 2. En Equipos VAC, consultar el detalle completo del equipo
+      if (this.modoCodigosFijos() && serie && serie !== '—') {
+        const resVAC = await firstValueFrom(this.apiService.getEquipoVACDetalleCompleto(serie)).catch(err => {
+          console.warn('Sin detalle VAC de la serie, se consulta GuiasRemision:', err);
+          return null;
+        });
+        if (resVAC?.guia_info) {
           this.guiaSeleccionada.set({
             ...resVAC.guia_info,
             item_serie: serie,
@@ -1906,67 +2081,127 @@ export class InventoryComponent implements OnInit, OnDestroy {
             item_cliente: item.cliente || resVAC.cliente,
             item_representante: item.representante || resVAC.representante
           });
-          this.cargandoGuia.set(false);
           return;
         }
       }
 
-      // 2. Consulta directa a GuiasRemision por número de documento
-      const resGuia = await firstValueFrom(this.apiService.getGuiaRemisionPorNumero(doc));
-      const listaGuias = resGuia?.results || (Array.isArray(resGuia) ? resGuia : []);
-      if (listaGuias.length > 0) {
-        const g = listaGuias[0];
-        this.guiaSeleccionada.set({
-          nro_guia: g.nro_guia || doc,
-          empresa: g.empresa?.empresa || g.empresa_nombre || item.empresa_nombre || '—',
-          motivo: g.motivo || '—',
-          jurisdiccion: g.jurisdiccion || '—',
-          obs: g.obs || '—',
-          doctor: g.doctor || '—',
-          fecha_cirugia: g.fecha_cirugia || null,
-          entrega: g.entrega || '—',
-          sede: g.sede || '—',
-          tipo_pedido: g.tipo_pedido || '—',
-          estado: g.estado || '—',
-          salida: g.salida !== undefined ? g.salida : null,
-          fecha_guia: g.fecha_guia || null,
-          item_serie: serie !== '—' ? serie : null,
-          item_prod: item.codigo_producto || item.prod,
-          item_descripcion: item.descripcion,
-          item_paciente: item.paciente,
-          item_cliente: item.cliente,
-          item_representante: item.representante
-        });
-      } else {
-        // Fallback con los datos disponibles del registro
-        this.guiaSeleccionada.set({
-          nro_guia: doc,
-          empresa: item.empresa_nombre || 'SURGICORP S.R.L.',
-          motivo: 'TRASLADO / ATENCION MEDICA',
-          jurisdiccion: 'LIMA',
-          obs: 'Sin observaciones adicionales registradas en sistema.',
-          doctor: '—',
-          fecha_cirugia: null,
-          entrega: '—',
-          sede: '—',
-          tipo_pedido: 'NORMAL',
-          estado: 'ACT',
-          salida: true,
-          fecha_guia: item.fecha_movimiento || null,
-          item_serie: serie !== '—' ? serie : null,
-          item_prod: item.codigo_producto || item.prod,
-          item_descripcion: item.descripcion,
-          item_paciente: item.paciente,
-          item_cliente: item.cliente,
-          item_representante: item.representante
-        });
+      // 3. En las demás pantallas (o si el equipo no trae su guía), consultar GuiasRemision
+      const resGuia = await firstValueFrom(this.apiService.getGuiaRemisionPorNumero(doc, this.obtenerEmpresaDocumento(item)));
+      const g = (resGuia?.results || (Array.isArray(resGuia) ? resGuia : []))[0];
+      if (!g) {
+        this.errorGuia.set(`No se encontró la guía ${doc} en Guías de Remisión.`);
+        return;
       }
-    } catch (err) {
+      this.guiaSeleccionada.set({
+        nro_guia: g.nro_guia || doc,
+        empresa: g.empresa || item.empresa_nombre || '—',
+        motivo: g.motivo || '—',
+        jurisdiccion: g.jurisdiccion || '—',
+        obs: g.obs || '',
+        doctor: g.doctor || '—',
+        fecha_cirugia: g.fecha_cirugia || null,
+        entrega: g.entrega || '—',
+        sede: g.sede || '—',
+        tipo_pedido: g.tipo_pedido || '—',
+        estado: g.estado || '—',
+        salida: g.salida ?? null,
+        fecha_guia: g.fecha_guia || null,
+        item_serie: serie !== '—' ? serie : null,
+        item_prod: item.codigo_producto || item.prod,
+        item_descripcion: item.descripcion,
+        item_paciente: item.paciente || g.paciente,
+        item_cliente: item.cliente || g.cliente,
+        item_representante: item.representante || g.representante
+      });
+    } catch (err: any) {
       console.error('Error al cargar datos de la guía:', err);
-      this.errorGuia.set('No se pudo obtener la información completa de la guía.');
+      this.errorGuia.set(err?.status === 403
+        ? 'Tu usuario no tiene permiso para ver las Guías de Remisión.'
+        : `No se pudo obtener la guía. ${this.describirError(err)}`);
     } finally {
       this.cargandoGuia.set(false);
     }
+  }
+
+  /**
+   * Determina si el documento es una factura (F001-…) o boleta (B001-…).
+   */
+  esFormatoFactura(documento: string | null | undefined): boolean {
+    return /^[FB]\d{3}-\d+$/i.test((documento || '').trim());
+  }
+
+  /**
+   * Abre el modal con los datos de la factura o boleta, consultados en Fact_Detalle.
+   */
+  async abrirModalFactura(item: any, event?: Event): Promise<void> {
+    if (event) event.stopPropagation();
+    const doc = (item.documento || '').trim().toUpperCase();
+    const vigente = () => this.modalFacturaAbierto() && this.documentoFactura() === doc;
+
+    this.documentoFactura.set(doc);
+    this.facturaSeleccionada.set(null);
+    this.errorFactura.set(null);
+    this.cargandoFactura.set(true);
+    this.modalFacturaAbierto.set(true);
+
+    try {
+      const respuesta = await firstValueFrom(this.apiService.getFacturaPorNumero(doc));
+      if (!vigente()) return;
+      const facturas: any[] = respuesta?.results || [];
+      // Las dos empresas pueden tener el mismo número: quedarse con la que emitió este documento
+      const prefijo = ({ 1: 'SURGICORP', 4: 'RR' } as Record<number, string>)[this.obtenerEmpresaDocumento(item) || 0];
+      const factura = facturas.find(f => !prefijo || (f.empresa || '').trim().toUpperCase().startsWith(prefijo));
+      if (!factura) {
+        this.errorFactura.set(`No se encontró el documento ${doc} en Facturas.`);
+        return;
+      }
+      const serie = (item.numero_serie || item.serie || '').trim();
+      this.facturaSeleccionada.set({
+        ...factura,
+        item_serie: serie !== '—' ? serie : null,
+        item_prod: item.codigo_producto || item.prod,
+        item_descripcion: item.descripcion
+      });
+    } catch (err: any) {
+      console.error('Error al cargar datos de la factura:', err);
+      if (!vigente()) return;
+      this.errorFactura.set(err?.status === 403
+        ? 'Tu usuario no tiene permiso para ver las Facturas.'
+        : `No se pudo obtener el documento. ${this.describirError(err)}`);
+    } finally {
+      if (vigente()) this.cargandoFactura.set(false);
+    }
+  }
+
+  cerrarModalFactura(): void {
+    this.modalFacturaAbierto.set(false);
+    this.facturaSeleccionada.set(null);
+    this.errorFactura.set(null);
+  }
+
+  /**
+   * ID de la empresa que emitió el documento (1 = SURGICORP, 4 = RR MEDICAL): ambas pueden tener el mismo número.
+   */
+  private obtenerEmpresaDocumento(item: any): number | null {
+    if ((item.empresa_nombre || '').startsWith('RR')) return 4;
+    if ((item.empresa_nombre || '').startsWith('SURGICORP')) return 1;
+    return parseInt(item.cod_empresa || item.empresa, 10) || null;
+  }
+
+  /**
+   * Indica si un color hexadecimal es morado o violeta.
+   */
+  private esMorado(hex: string): boolean {
+    const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex || '');
+    if (!m) return false;
+    const [r, g, b] = m.slice(1).map(c => parseInt(c, 16));
+    const max = Math.max(r, g, b);
+    const delta = max - Math.min(r, g, b);
+    if (max === 0 || delta / max < 0.2) return false;
+    const tono = max === r ? 60 * (((g - b) / delta + 6) % 6)
+      : max === g ? 60 * ((b - r) / delta + 2)
+        : 60 * ((r - g) / delta + 4);
+    return tono >= 245 && tono <= 315;
   }
 
   /**
@@ -2024,6 +2259,14 @@ export class InventoryComponent implements OnInit, OnDestroy {
     return mapaClases[tipo] || 'almacenaje-default';
   }
 
+
+  /**
+   * Indica si el registro no cuenta en el stock de Equipos VAC: baja o pendiente de regularizar.
+   */
+  private estaFueraDeStockVAC(reg: any): boolean {
+    const dep = reg.nombre_deposito || '';
+    return this.esBajaVAC(dep, reg.sector) || dep.endsWith('-VAF') || dep.endsWith('-CSA');
+  }
 
   /**
    * Indica si un equipo VAC está de baja: depósito -BAJ, o sector AN-BAJ dentro de un depósito de aprobados.
@@ -2157,7 +2400,11 @@ export class InventoryComponent implements OnInit, OnDestroy {
 
       this.equiposVACData.set(todosLosEquipos);
 
-      if (this.vistaDetalle()) {
+      if (this.vistaDetalle() && this.busquedaSerie()) {
+        const registros = this.filtrarEquiposPorSerie(todosLosEquipos, this.busquedaSerie());
+        this.itemsConsignacionRaw.set(registros);
+        this.itemsConsignacion.set(registros);
+      } else if (this.vistaDetalle()) {
         const prodSel = this.productoSeleccionado();
         if (prodSel) {
           const codigo = prodSel.prod_id?.codigo;
@@ -2168,77 +2415,7 @@ export class InventoryComponent implements OnInit, OnDestroy {
               return cant > 0 && (dep.endsWith('-VS') || dep.endsWith('-C'));
             });
 
-            const todosLosResultados = equiposFiltrados.map((reg: any) => {
-              const cantidadActual = Math.round(reg.cantidad || 0);
-              const codigoDoc = (reg.codigo || '').trim();
-              let documentoFormateado = '—';
-              let empresaNombre = '';
-
-              if (codigoDoc) {
-                let codigoModificado = codigoDoc;
-                if (codigoDoc.startsWith('SGRG')) {
-                  codigoModificado = codigoDoc.replace('SGRG', 'T00');
-                  empresaNombre = 'SURGICORP S.R.L.';
-                } else if (codigoDoc.startsWith('RRRG')) {
-                  codigoModificado = codigoDoc.replace('RRRG', 'T00');
-                  empresaNombre = 'RR MEDICAL S.R.L.';
-                } else {
-                  if (reg.empresa === '01') empresaNombre = 'SURGICORP S.R.L.';
-                  else if (reg.empresa === '04') empresaNombre = 'RR MEDICAL S.R.L.';
-                }
-                documentoFormateado = `${codigoModificado}-${reg.numero || ''}`;
-              }
-
-              let tipoAlmacenaje = 'STOCK DISPONIBLE';
-              const dep = (reg.deposito || '').trim();
-              const sec = (reg.sector || '').trim();
-
-              if (this.esBajaVAC(dep, sec)) {
-                tipoAlmacenaje = 'BAJA';
-              } else if (dep.endsWith('-DEV')) {
-                tipoAlmacenaje = 'DEVOLUCION EN PROCESO';
-              } else if (dep.endsWith('-CSA')) {
-                tipoAlmacenaje = 'PRODUCTOS POR REGULARIZAR ATENCIONES';
-              } else if (dep.endsWith('-VAF')) {
-                tipoAlmacenaje = 'PRODUCTOS POR REGULARIZAR FACTURACION';
-              } else if (dep.endsWith('-APR')) {
-                if (sec.endsWith('-ING') || sec === 'AN-ING') {
-                  tipoAlmacenaje = 'INGENIERIA';
-                } else if (sec.startsWith('PRI-')) {
-                  tipoAlmacenaje = 'IMPORTACION EN PROCESO DE APROBACION';
-                } else {
-                  tipoAlmacenaje = 'STOCK DISPONIBLE';
-                }
-              } else if (reg.cliente && reg.cliente.trim() !== '' && reg.cliente.trim() !== '----') {
-                tipoAlmacenaje = 'CONSIGNACION';
-              } else if (dep.endsWith('-VS') || dep.endsWith('-C')) {
-                tipoAlmacenaje = 'CONSIGNACION';
-              }
-
-              return {
-                url: reg.url || `${window.location.origin}/EquiposVAC/${encodeURIComponent((reg.serie || '').trim())}/`,
-                serie: (reg.serie || '').trim(),
-                prod: (reg.prod || '').trim(),
-                empresa: (reg.empresa || '').trim(),
-                descripcion: (reg.descripcion || '').trim(),
-                tipo_producto: (reg.tipo_producto || '').trim(),
-                numero_serie: (reg.serie || '').trim() || (reg.activo || '').trim() || '—',
-                representante: (reg.representante || '').trim() || '—',
-                cliente: (reg.cliente || '').trim() || '—',
-                paciente: (reg.paciente || '').trim() || '—',
-                documento: documentoFormateado,
-                empresa_nombre: empresaNombre,
-                fecha_movimiento: reg.fecha_mov || null,
-                nombre_deposito: dep || '—',
-                sector: sec || '—',
-                cantidad: cantidadActual,
-                tipo_almacenaje: tipoAlmacenaje,
-                codigo_producto: (reg.prod || '').trim(),
-                disponibilidad: this.obtenerDisponibilidad(dep, sec),
-                seguimiento: reg.seguimiento || null,
-                guia_info: reg.guia_info || null
-              };
-            });
+            const todosLosResultados = equiposFiltrados.map((reg: any) => this.mapearEquipoVAC(reg));
 
             todosLosResultados.sort((a: any, b: any) => a.representante.localeCompare(b.representante));
             this.itemsConsignacionRaw.set(todosLosResultados);
@@ -2246,77 +2423,7 @@ export class InventoryComponent implements OnInit, OnDestroy {
             this.itemsConsignacionCeros.set([]);
           } else if (codigo) {
             const equiposFiltrados = todosLosEquipos.filter((reg: any) => (reg.prod || '').trim() === codigo);
-            const todosLosResultados = equiposFiltrados.map((reg: any) => {
-              const cantidadActual = Math.round(reg.cantidad || 0);
-              const codigoDoc = (reg.codigo || '').trim();
-              let documentoFormateado = '—';
-              let empresaNombre = '';
-
-              if (codigoDoc) {
-                let codigoModificado = codigoDoc;
-                if (codigoDoc.startsWith('SGRG')) {
-                  codigoModificado = codigoDoc.replace('SGRG', 'T00');
-                  empresaNombre = 'SURGICORP S.R.L.';
-                } else if (codigoDoc.startsWith('RRRG')) {
-                  codigoModificado = codigoDoc.replace('RRRG', 'T00');
-                  empresaNombre = 'RR MEDICAL S.R.L.';
-                } else {
-                  if (reg.empresa === '01') empresaNombre = 'SURGICORP S.R.L.';
-                  else if (reg.empresa === '04') empresaNombre = 'RR MEDICAL S.R.L.';
-                }
-                documentoFormateado = `${codigoModificado}-${reg.numero || ''}`;
-              }
-
-              let tipoAlmacenaje = 'STOCK DISPONIBLE';
-              const dep = (reg.deposito || '').trim();
-              const sec = (reg.sector || '').trim();
-
-              if (this.esBajaVAC(dep, sec)) {
-                tipoAlmacenaje = 'BAJA';
-              } else if (dep.endsWith('-DEV')) {
-                tipoAlmacenaje = 'DEVOLUCION EN PROCESO';
-              } else if (dep.endsWith('-CSA')) {
-                tipoAlmacenaje = 'PRODUCTOS POR REGULARIZAR ATENCIONES';
-              } else if (dep.endsWith('-VAF')) {
-                tipoAlmacenaje = 'PRODUCTOS POR REGULARIZAR FACTURACION';
-              } else if (dep.endsWith('-APR')) {
-                if (sec.endsWith('-ING') || sec === 'AN-ING') {
-                  tipoAlmacenaje = 'INGENIERIA';
-                } else if (sec.startsWith('PRI-')) {
-                  tipoAlmacenaje = 'IMPORTACION EN PROCESO DE APROBACION';
-                } else {
-                  tipoAlmacenaje = 'STOCK DISPONIBLE';
-                }
-              } else if (reg.cliente && reg.cliente.trim() !== '' && reg.cliente.trim() !== '----') {
-                tipoAlmacenaje = 'CONSIGNACION';
-              } else if (dep.endsWith('-VS') || dep.endsWith('-C')) {
-                tipoAlmacenaje = 'CONSIGNACION';
-              }
-
-              return {
-                url: reg.url || `${window.location.origin}/EquiposVAC/${encodeURIComponent((reg.serie || '').trim())}/`,
-                serie: (reg.serie || '').trim(),
-                prod: (reg.prod || '').trim(),
-                empresa: (reg.empresa || '').trim(),
-                descripcion: (reg.descripcion || '').trim(),
-                tipo_producto: (reg.tipo_producto || '').trim(),
-                numero_serie: (reg.serie || '').trim() || (reg.activo || '').trim() || '—',
-                representante: (reg.representante || '').trim() || '—',
-                cliente: (reg.cliente || '').trim() || '—',
-                paciente: (reg.paciente || '').trim() || '—',
-                documento: documentoFormateado,
-                empresa_nombre: empresaNombre,
-                fecha_movimiento: reg.fecha_mov || null,
-                nombre_deposito: dep || '—',
-                sector: sec || '—',
-                cantidad: cantidadActual,
-                tipo_almacenaje: tipoAlmacenaje,
-                codigo_producto: (reg.prod || '').trim(),
-                disponibilidad: this.obtenerDisponibilidad(dep, sec),
-                seguimiento: reg.seguimiento || null,
-                guia_info: reg.guia_info || null
-              };
-            });
+            const todosLosResultados = equiposFiltrados.map((reg: any) => this.mapearEquipoVAC(reg));
 
             this.itemsConsignacionRaw.set(todosLosResultados);
             const sinBajas = todosLosResultados.filter((reg: any) => {
@@ -2425,7 +2532,7 @@ export class InventoryComponent implements OnInit, OnDestroy {
         }
       });
 
-      const todosItems = Array.from(itemsAgrupadosMap.values());
+      const todosItems = this.filtrarTablaVAC(Array.from(itemsAgrupadosMap.values()));
       this.stockItems.set(todosItems);
       this.totalCount.set(todosItems.length);
       console.log('Recarga automática silenciosa de Equipos VAC completada.');
@@ -2433,46 +2540,6 @@ export class InventoryComponent implements OnInit, OnDestroy {
     } catch (err) {
       console.error('Error en actualizarDatosVAC:', err);
     }
-  }
-
-  /**
-   * Genera datos de prueba para cuando no hay conexión con el servidor o errores.
-   */
-  private generarDatosDemo(): void {
-    this.stockItems.set([
-      {
-        id: 6792,
-        prod_id: {
-          codigo: 'ZMW-120A',
-          descripcion: 'UNITAPE PRODUCTO A - MOTOR AIR PRESSURE TUBING',
-          tipo: 'MER'
-        },
-        disponible: 3,
-        importacion: 0,
-        acondicionado: 0,
-        reesterilizado: 0,
-        observados: 0,
-        consignacion: 0,
-        venta_sujeta: 0,
-        stock_total: 3
-      },
-      {
-        id: 6791,
-        prod_id: {
-          codigo: 'ZMW-11',
-          descripcion: 'UNITAPE PRODUCTO B - ACCESSORY KIT',
-          tipo: 'SG-IM'
-        },
-        disponible: 1,
-        importacion: 0,
-        acondicionado: 0,
-        reesterilizado: 0,
-        observados: 0,
-        consignacion: 0,
-        venta_sujeta: 0,
-        stock_total: 1
-      }
-    ]);
   }
 
   /**
@@ -2519,6 +2586,9 @@ export class InventoryComponent implements OnInit, OnDestroy {
    */
   obtenerSumaIconoDetalle(): number {
     if (!this.productoSeleccionado()) return 0;
+    if (this.busquedaSerie()) {
+      return this.itemsConsignacion().reduce((acumulador, reg) => acumulador + (reg.cantidad || 0), 0);
+    }
     if (!this.modoCodigosFijos()) {
       if (this.tipoDetalle() === 'TOTAL') {
         return (this.productoSeleccionado()?.stock_total || this.productoSeleccionado()?.stock || 0);

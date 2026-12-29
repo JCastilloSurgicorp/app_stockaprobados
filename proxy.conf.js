@@ -16,6 +16,7 @@ const PROXY_CONFIG = [
       "/EV_Seguimiento",
       "/EV_Comentario",
       "/GuiasRemision",
+      "/Fact_Detalle",
       "/Stock_ERP",
       "/SI_Transito"
     ],

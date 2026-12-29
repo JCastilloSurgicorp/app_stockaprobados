@@ -133,6 +133,18 @@ export class ApiService {
   }
 
   /**
+   * Obtiene los movimientos de Stock_ERP cuyo número de serie contiene el término.
+   */
+  getStockERPPorSerie(serie: string, top: number = 1000, pagina: number = 1): Observable<any> {
+    const params = new HttpParams()
+      .set('format', 'json')
+      .set('numero_serie__icontains', serie)
+      .set('top', top.toString())
+      .set('page', pagina.toString());
+    return this.http.get<any>(`${this.baseUrl}Stock_ERP/`, { params });
+  }
+
+  /**
    * Obtiene todos los registros de EquiposVAC con soporte para límite de resultados.
    * @param top Límite de resultados (por defecto 1000 para cargar todo en una sola consulta).
    */
@@ -296,10 +308,22 @@ export class ApiService {
   /**
    * Consulta directa de Guías de Remisión por número de guía.
    * @param nroGuia Número de guía a consultar (ej: T003-47542).
+   * @param empresaId ID de la empresa que la emitió, si se conoce.
    */
-  getGuiaRemisionPorNumero(nroGuia: string): Observable<any> {
-    const params = new HttpParams().set('format', 'json').set('nro_guia', nroGuia);
+  getGuiaRemisionPorNumero(nroGuia: string, empresaId?: number | null): Observable<any> {
+    let params = new HttpParams().set('format', 'json').set('nro_guia', nroGuia);
+    if (empresaId) {
+      params = params.set('empresa', empresaId.toString());
+    }
     return this.http.get<any>(`${this.baseUrl}GuiasRemision/`, { params });
+  }
+
+  /**
+   * Consulta facturas y boletas por número exacto (ej: F003-21409) en Fact_Detalle.
+   */
+  getFacturaPorNumero(nroFact: string): Observable<any> {
+    const params = new HttpParams().set('format', 'json').set('nro_fact', nroFact);
+    return this.http.get<any>(`${this.baseUrl}Fact_Detalle/`, { params });
   }
 
   /**

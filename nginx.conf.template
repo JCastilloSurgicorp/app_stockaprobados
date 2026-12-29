@@ -53,6 +53,11 @@ server {
         proxy_set_header Host $host;
     }
 
+    location /Fact_Detalle {
+        proxy_pass ${API_URL};
+        proxy_set_header Host $host;
+    }
+
     location /Stock_ERP {
         proxy_pass ${API_URL};
         proxy_set_header Host $host;

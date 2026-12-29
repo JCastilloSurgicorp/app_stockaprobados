@@ -1,4 +1,5 @@
-<div class="inventory-container" [class.dark-mode]="themeService.currentTheme() === 'dark'">
+<div class="inventory-container" [class.dark-mode]="themeService.currentTheme() === 'dark'"
+  [style.--color-guia]="colorGuia()">
   <div class="inventory-wrapper">
 
     <!-- Vista Principal: Buscador + Tabla -->
@@ -10,7 +11,7 @@
         <div class="input-wrapper">
           <i class="fas fa-search search-icon"></i>
           <input type="text" [ngModel]="searchTerm()" (ngModelChange)="searchTerm.set($event)" (keyup.enter)="buscar()"
-            placeholder="Buscar código...">
+            placeholder="Buscar código, descripción o N° de serie...">
         </div>
         <button class="btn-search" (click)="buscar()" [disabled]="loading()">
           <i class="fas" [ngClass]="loading() ? 'fa-spinner fa-spin' : 'fa-search'"></i>
@@ -53,6 +54,20 @@
         </button>
       </div>
     </div>
+
+    @if (errorCarga()) {
+    <div class="aviso-busqueda aviso-error" role="alert">
+      <i class="fas fa-exclamation-triangle"></i>
+      <span>{{ errorCarga() }}</span>
+      <button type="button" class="btn-reintentar" (click)="cargarStock()">Reintentar</button>
+    </div>
+    }
+    @if (avisoBusqueda()) {
+    <div class="aviso-busqueda" role="status">
+      <i class="fas fa-info-circle"></i>
+      <span>{{ avisoBusqueda() }}</span>
+    </div>
+    }
 
     <!-- Título de Categoría Seleccionada -->
     @if (tipoCategoriaTitle()) {
@@ -152,7 +167,7 @@
             </td>
           </tr>
           }
-          @if (resumenEquiposVAC().length === 0 && !loading()) {
+          @if (resumenEquiposVAC().length === 0 && !loading() && !errorCarga()) {
           <tr>
             <td colspan="5" class="no-results">
               No se encontraron asignaciones por representante.
@@ -416,7 +431,7 @@
             </td>
           </tr>
           }
-          @if (stockItems().length === 0 && !loading()) {
+          @if (stockItems().length === 0 && !loading() && !errorCarga()) {
           <tr>
             <td [attr.colspan]="modoCodigosFijos() ? 9 : 13" class="no-results">
               No se encontraron productos que coincidan con la búsqueda.
@@ -436,7 +451,7 @@
 
       <!-- Encabezado de detalle -->
       <div class="detalle-header">
-        <button class="btn-regresar" (click)="regresarATabla()">
+        <button class="btn-regresar" (click)="volverDelDetalle()">
           <i class="fas fa-arrow-left"></i>
           Regresar a la tabla
         </button>
@@ -455,7 +470,7 @@
       <!-- Título de la sección -->
       <div class="detalle-titulo-seccion">
         <i class="fas fa-boxes"></i>
-        <h3>{{ modoCodigosFijos() ? 'Detalle por Guía' : (tipoCategoriaTitle() ? tipoCategoriaTitle() + ' - ' + tituloDetalleSeccion() : tituloDetalleSeccion()) }}</h3>
+        <h3>{{ busquedaSerie() ? 'Registros por N° de serie' : modoCodigosFijos() ? 'Detalle por Guía' : (tipoCategoriaTitle() ? tipoCategoriaTitle() + ' - ' + tituloDetalleSeccion() : tituloDetalleSeccion()) }}</h3>
         @if (!loadingDetalle()) {
         <!-- Filtros de búsqueda en detalle (almacenaje, serie y depósito) -->
         <div class="filtros-detalle-grupo">
@@ -611,7 +626,7 @@
               @if (!modoCodigosFijos() || mostrarKardexOriginal()) {
               <th>Tipo Producto</th>
               }
-              @if (modoCodigosFijos() && mostrarCodigoProductoDetalle()) {
+              @if (busquedaSerie() || (modoCodigosFijos() && mostrarCodigoProductoDetalle())) {
               <th>Código Producto</th>
               }
               <th>N° Serie</th>
@@ -669,7 +684,7 @@
                 <span class="badge-tipo">{{ reg.tipo_producto }}</span>
               </td>
               }
-              @if (modoCodigosFijos() && mostrarCodigoProductoDetalle()) {
+              @if (busquedaSerie() || (modoCodigosFijos() && mostrarCodigoProductoDetalle())) {
               <td>
                 <span class="prod-code">{{ reg.codigo_producto || productoSeleccionado()?.prod_id?.codigo || '—'
                   }}</span>
@@ -710,6 +725,11 @@
                 @if (esFormatoGuia(reg.documento)) {
                 <button type="button" class="btn-guia-badge" (click)="abrirModalGuia(reg, $event)" title="Clic para ver datos de la Guía de Remisión">
                   <i class="fas fa-file-invoice"></i>
+                  <span>{{ reg.documento }}</span>
+                </button>
+                } @else if (esFormatoFactura(reg.documento)) {
+                <button type="button" class="btn-guia-badge btn-factura-badge" (click)="abrirModalFactura(reg, $event)" title="Clic para ver datos de la factura o boleta">
+                  <i class="fas fa-file-invoice-dollar"></i>
                   <span>{{ reg.documento }}</span>
                 </button>
                 } @else {
@@ -808,7 +828,9 @@
           </div>
           <div>
             <h3 class="modal-titulo">Guía de Remisión: {{ guiaSeleccionada()?.nro_guia || 'Información de Guía' }}</h3>
-            <span class="badge badge-empresa-header">{{ guiaSeleccionada()?.empresa || 'SURGICORP S.R.L.' }}</span>
+            @if (guiaSeleccionada()?.empresa) {
+            <span class="badge badge-empresa-header">{{ guiaSeleccionada()?.empresa }}</span>
+            }
           </div>
         </div>
         <button type="button" class="btn-modal-cerrar" (click)="cerrarModalGuia()" title="Cerrar modal">
@@ -948,6 +970,141 @@
           </div>
         </div>
         }
+        }
+      </div>
+    </div>
+  </div>
+  }
+
+  <!-- ========================================================================= -->
+  <!-- --- MODAL: INFORMACIÓN DE FACTURA O BOLETA --- -->
+  <!-- ========================================================================= -->
+  @if (modalFacturaAbierto()) {
+  <div class="modal-backdrop" (click)="cerrarModalFactura()">
+    <div class="modal-dialog modal-guia-dialog modal-factura-dialog" (click)="$event.stopPropagation()">
+      <div class="modal-header">
+        <div class="modal-titulo-wrapper">
+          <div class="modal-icono-guia">
+            <i class="fas fa-file-invoice-dollar"></i>
+          </div>
+          <div>
+            <h3 class="modal-titulo">{{ documentoFactura().startsWith('B') ? 'Boleta' : 'Factura' }}: {{ documentoFactura() }}</h3>
+            @if (facturaSeleccionada()?.empresa) {
+            <span class="badge badge-empresa-header">{{ facturaSeleccionada()?.empresa }}</span>
+            }
+          </div>
+        </div>
+        <button type="button" class="btn-modal-cerrar" (click)="cerrarModalFactura()" title="Cerrar modal">
+          <i class="fas fa-times"></i>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        @if (cargandoFactura()) {
+        <div class="modal-cargando">
+          <i class="fas fa-spinner fa-spin"></i>
+          <p>Consultando datos del documento...</p>
+        </div>
+        } @else if (errorFactura()) {
+        <div class="modal-alerta-error">
+          <i class="fas fa-exclamation-triangle"></i>
+          <span>{{ errorFactura() }}</span>
+        </div>
+        } @else if (facturaSeleccionada(); as fact) {
+        <div class="guia-resumen-badges">
+          <div class="guia-badge-item">
+            <span class="guia-badge-label">ESTADO:</span>
+            <span class="badge" [class.badge-estado-act]="fact.estado !== 'ANU'" [class.badge-danger]="fact.estado === 'ANU'">{{ fact.estado || '—' }}</span>
+          </div>
+          @if (fact.cancelado) {
+          <div class="guia-badge-item">
+            <span class="guia-badge-label">CANCELADA:</span>
+            <span class="badge" [class.badge-success]="fact.cancelado === 'S'" [class.badge-danger]="fact.cancelado !== 'S'">
+              {{ fact.cancelado === 'S' ? 'SÍ' : 'NO' }}
+            </span>
+          </div>
+          }
+          @if (fact.tipo_cliente) {
+          <div class="guia-badge-item">
+            <span class="guia-badge-label">TIPO CLIENTE:</span>
+            <span class="badge badge-tipo-pedido">{{ fact.tipo_cliente }}</span>
+          </div>
+          }
+        </div>
+
+        <div class="guia-info-grid">
+          <div class="guia-campo-card full-width">
+            <div class="guia-campo-icono"><i class="fas fa-hospital-alt"></i></div>
+            <div class="guia-campo-contenido">
+              <span class="guia-campo-titulo">Cliente</span>
+              <p class="guia-campo-valor">{{ fact.nombre_cliente || '—' }}</p>
+            </div>
+          </div>
+          <div class="guia-campo-card">
+            <div class="guia-campo-icono"><i class="fas fa-user"></i></div>
+            <div class="guia-campo-contenido">
+              <span class="guia-campo-titulo">Vendedor</span>
+              <p class="guia-campo-valor">{{ fact.vendedor || '—' }}</p>
+            </div>
+          </div>
+          <div class="guia-campo-card">
+            <div class="guia-campo-icono"><i class="fas fa-calendar-alt"></i></div>
+            <div class="guia-campo-contenido">
+              <span class="guia-campo-titulo">Fecha de Emisión</span>
+              <p class="guia-campo-valor">{{ (fact.fecha_emision | date:'dd/MM/yyyy') || '—' }}</p>
+            </div>
+          </div>
+          <div class="guia-campo-card">
+            <div class="guia-campo-icono"><i class="fas fa-money-bill-wave"></i></div>
+            <div class="guia-campo-contenido">
+              <span class="guia-campo-titulo">Monto Total</span>
+              <p class="guia-campo-valor">{{ (fact.monto | number:'1.2-2') || '—' }} {{ fact.moneda || '' }}</p>
+            </div>
+          </div>
+          <div class="guia-campo-card">
+            <div class="guia-campo-icono"><i class="fas fa-hand-holding-usd"></i></div>
+            <div class="guia-campo-contenido">
+              <span class="guia-campo-titulo">Saldo por Cobrar</span>
+              <p class="guia-campo-valor">{{ (fact.saldo | number:'1.2-2') || '—' }}</p>
+            </div>
+          </div>
+          <div class="guia-campo-card">
+            <div class="guia-campo-icono"><i class="fas fa-credit-card"></i></div>
+            <div class="guia-campo-contenido">
+              <span class="guia-campo-titulo">Condición de Pago</span>
+              <p class="guia-campo-valor">{{ fact.cond_pago || '—' }}</p>
+            </div>
+          </div>
+          <div class="guia-campo-card">
+            <div class="guia-campo-icono"><i class="fas fa-file-contract"></i></div>
+            <div class="guia-campo-contenido">
+              <span class="guia-campo-titulo">Orden de Compra</span>
+              <p class="guia-campo-valor">{{ fact.oc_cliente || '—' }}</p>
+            </div>
+          </div>
+          <div class="guia-campo-card full-width">
+            <div class="guia-campo-icono"><i class="fas fa-map-marker-alt"></i></div>
+            <div class="guia-campo-contenido">
+              <span class="guia-campo-titulo">Dirección de Entrega</span>
+              <p class="guia-campo-valor">{{ fact.dir_entr || '—' }}</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="guia-contexto-equipo">
+          <h4 class="guia-contexto-titulo"><i class="fas fa-box-open"></i> Datos del Producto</h4>
+          <div class="guia-contexto-grid">
+            @if (fact.item_serie) {
+            <div><strong>Serie:</strong> {{ fact.item_serie }}</div>
+            }
+            @if (fact.item_prod) {
+            <div><strong>Código:</strong> {{ fact.item_prod }}</div>
+            }
+            @if (fact.item_descripcion) {
+            <div><strong>Descripción:</strong> {{ fact.item_descripcion }}</div>
+            }
+          </div>
+        </div>
         }
       </div>
     </div>
