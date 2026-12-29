@@ -671,8 +671,8 @@ export class InventoryComponent implements OnInit, OnDestroy {
           const deposito = (reg.deposito || '').trim();
           const sector = (reg.sector || '').trim();
 
-          // 1. Stock para Cx: (deposito=SG-APR || deposito=RRM-APR) && sector<>AN-ING && sector no inicia con PRI-
-          if ((deposito === 'SG-APR' || deposito === 'RRM-APR') && sector !== 'AN-ING' && !sector.startsWith('PRI-')) {
+          // 1. Stock para Cx: (deposito=SG-APR || deposito=RRM-APR) && sector<>AN-ING && sector no inicia con PRI- && no es baja
+          if ((deposito === 'SG-APR' || deposito === 'RRM-APR') && sector !== 'AN-ING' && !sector.startsWith('PRI-') && !this.esBajaVAC(deposito, sector)) {
             itemObjeto.stock_cx += cantidad;
           }
 
@@ -696,8 +696,8 @@ export class InventoryComponent implements OnInit, OnDestroy {
             itemObjeto.internados += cantidad;
           }
 
-          // Sumar al total general de stock (SOLO si no es depósito de baja)
-          if (!deposito.endsWith('-BAJ') && !deposito.endsWith('-VAF') && !deposito.endsWith('-CSA')) {
+          // Sumar al total general de stock (SOLO si no es baja, VAF ni CSA)
+          if (!this.esBajaVAC(deposito, sector) && !deposito.endsWith('-VAF') && !deposito.endsWith('-CSA')) {
             itemObjeto.stock_total += cantidad;
 
             // Compatibilidad: mantener los campos originales
@@ -1316,7 +1316,7 @@ export class InventoryComponent implements OnInit, OnDestroy {
         const dep = (reg.deposito || '').trim();
         const sec = (reg.sector || '').trim();
 
-        if (dep.endsWith('-BAJ')) {
+        if (this.esBajaVAC(dep, sec)) {
           tipoAlmacenaje = 'BAJA';
         } else if (dep.endsWith('-DEV')) {
           tipoAlmacenaje = 'DEVOLUCION EN PROCESO';
@@ -1372,7 +1372,7 @@ export class InventoryComponent implements OnInit, OnDestroy {
       // Filtrar para excluir los equipos que se encuentran en depósitos de baja, VAF o CSA
       const sinBajas = todosLosResultados.filter((reg: any) => {
         const dep = reg.nombre_deposito || '';
-        return !dep.endsWith('-BAJ') && !dep.endsWith('-VAF') && !dep.endsWith('-CSA');
+        return !this.esBajaVAC(dep, reg.sector) && !dep.endsWith('-VAF') && !dep.endsWith('-CSA');
       });
       this.itemsConsignacion.set(sinBajas);
       this.itemsConsignacionCeros.set([]);
@@ -1461,7 +1461,7 @@ export class InventoryComponent implements OnInit, OnDestroy {
         const dep = (reg.deposito || '').trim();
         const sec = (reg.sector || '').trim();
 
-        if (dep.endsWith('-BAJ')) {
+        if (this.esBajaVAC(dep, sec)) {
           tipoAlmacenaje = 'BAJA';
         } else if (dep.endsWith('-DEV')) {
           tipoAlmacenaje = 'DEVOLUCION EN PROCESO';
@@ -2026,6 +2026,17 @@ export class InventoryComponent implements OnInit, OnDestroy {
 
 
   /**
+   * Indica si un equipo VAC está de baja: depósito -BAJ, o sector AN-BAJ dentro de un depósito de aprobados.
+   * @param deposito Nombre del depósito del registro.
+   * @param sector Nombre del sector del registro.
+   */
+  private esBajaVAC(deposito: string, sector: string): boolean {
+    const dep = (deposito || '').trim();
+    const sec = (sector || '').trim();
+    return dep.endsWith('-BAJ') || (dep.endsWith('-APR') && sec === 'AN-BAJ');
+  }
+
+  /**
    * Retorna la disponibilidad calculada del equipo VAC según el depósito y sector.
    * @param deposito Nombre del depósito del registro.
    * @param sector Nombre del sector del registro.
@@ -2034,7 +2045,7 @@ export class InventoryComponent implements OnInit, OnDestroy {
     const dep = (deposito || '').trim();
     const sec = (sector || '').trim();
 
-    if ((dep === 'SG-APR' || dep === 'RRM-APR') && sec !== 'AN-ING' && !sec.startsWith('PRI-')) {
+    if ((dep === 'SG-APR' || dep === 'RRM-APR') && sec !== 'AN-ING' && !sec.startsWith('PRI-') && !this.esBajaVAC(dep, sec)) {
       return 'STOCK DISPONIBLE';
     }
     if (dep === 'SG-DEV' || dep === 'RRM-DEV') {
@@ -2182,7 +2193,7 @@ export class InventoryComponent implements OnInit, OnDestroy {
               const dep = (reg.deposito || '').trim();
               const sec = (reg.sector || '').trim();
 
-              if (dep.endsWith('-BAJ')) {
+              if (this.esBajaVAC(dep, sec)) {
                 tipoAlmacenaje = 'BAJA';
               } else if (dep.endsWith('-DEV')) {
                 tipoAlmacenaje = 'DEVOLUCION EN PROCESO';
@@ -2260,7 +2271,7 @@ export class InventoryComponent implements OnInit, OnDestroy {
               const dep = (reg.deposito || '').trim();
               const sec = (reg.sector || '').trim();
 
-              if (dep.endsWith('-BAJ')) {
+              if (this.esBajaVAC(dep, sec)) {
                 tipoAlmacenaje = 'BAJA';
               } else if (dep.endsWith('-DEV')) {
                 tipoAlmacenaje = 'DEVOLUCION EN PROCESO';
@@ -2310,7 +2321,7 @@ export class InventoryComponent implements OnInit, OnDestroy {
             this.itemsConsignacionRaw.set(todosLosResultados);
             const sinBajas = todosLosResultados.filter((reg: any) => {
               const dep = reg.nombre_deposito || '';
-              return !dep.endsWith('-BAJ') && !dep.endsWith('-VAF') && !dep.endsWith('-CSA');
+              return !this.esBajaVAC(dep, reg.sector) && !dep.endsWith('-VAF') && !dep.endsWith('-CSA');
             });
             this.itemsConsignacion.set(sinBajas);
             this.itemsConsignacionCeros.set([]);
@@ -2386,7 +2397,7 @@ export class InventoryComponent implements OnInit, OnDestroy {
           const deposito = (reg.deposito || '').trim();
           const sector = (reg.sector || '').trim();
 
-          if ((deposito === 'SG-APR' || deposito === 'RRM-APR') && sector !== 'AN-ING' && !sector.startsWith('PRI-')) {
+          if ((deposito === 'SG-APR' || deposito === 'RRM-APR') && sector !== 'AN-ING' && !sector.startsWith('PRI-') && !this.esBajaVAC(deposito, sector)) {
             itemObjeto.stock_cx += cantidad;
           }
           if (deposito === 'SG-DEV' || deposito === 'RRM-DEV') {
@@ -2402,7 +2413,7 @@ export class InventoryComponent implements OnInit, OnDestroy {
             itemObjeto.internados += cantidad;
           }
 
-          if (!deposito.endsWith('-BAJ') && !deposito.endsWith('-VAF') && !deposito.endsWith('-CSA')) {
+          if (!this.esBajaVAC(deposito, sector) && !deposito.endsWith('-VAF') && !deposito.endsWith('-CSA')) {
             itemObjeto.stock_total += cantidad;
             const tieneCliente = reg.cliente && reg.cliente.trim() !== '' && reg.cliente.trim() !== '----';
             if (tieneCliente) {
