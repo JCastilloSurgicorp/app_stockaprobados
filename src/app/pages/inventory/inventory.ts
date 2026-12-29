@@ -2148,9 +2148,12 @@ export class InventoryComponent implements OnInit, OnDestroy {
       const respuesta = await firstValueFrom(this.apiService.getFacturaPorNumero(doc));
       if (!vigente()) return;
       const facturas: any[] = respuesta?.results || [];
-      // Las dos empresas pueden tener el mismo número: quedarse con la que emitió este documento
-      const prefijo = ({ 1: 'SURGICORP', 4: 'RR' } as Record<number, string>)[this.obtenerEmpresaDocumento(item) || 0];
-      const factura = facturas.find(f => !prefijo || (f.empresa || '').trim().toUpperCase().startsWith(prefijo));
+      const candidatas = this.filtrarFacturasPorEmpresa(facturas, item);
+      if (candidatas.length > 1 && candidatas.some(f => !f.empresa)) {
+        this.errorFactura.set(`Hay ${candidatas.length} documentos con el número ${doc} y el servidor no indica de qué empresa es cada uno.`);
+        return;
+      }
+      const factura = candidatas[0];
       if (!factura) {
         this.errorFactura.set(`No se encontró el documento ${doc} en Facturas.`);
         return;
@@ -2171,6 +2174,15 @@ export class InventoryComponent implements OnInit, OnDestroy {
     } finally {
       if (vigente()) this.cargandoFactura.set(false);
     }
+  }
+
+  /**
+   * Las dos empresas pueden tener el mismo número: descarta las facturas que se sabe que son de la otra.
+   * Las que llegan sin empresa se conservan, porque no hay cómo descartarlas.
+   */
+  private filtrarFacturasPorEmpresa(facturas: any[], item: any): any[] {
+    const prefijo = ({ 1: 'SURGICORP', 4: 'RR' } as Record<number, string>)[this.obtenerEmpresaDocumento(item) || 0];
+    return facturas.filter(f => !prefijo || !f.empresa || f.empresa.trim().toUpperCase().startsWith(prefijo));
   }
 
   cerrarModalFactura(): void {
